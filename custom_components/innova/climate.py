@@ -1,6 +1,8 @@
 """Climate entity definition for Innova 2.0 HVAC."""
 from __future__ import annotations
 
+from functools import partial
+
 from homeassistant.components.climate import (ClimateEntity,
                                               ClimateEntityFeature, HVACAction,
                                               HVACMode)
@@ -17,7 +19,6 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from innova_controls.fan_speed import FanSpeed
-from innova_controls.mode import Mode
 
 from .const import DOMAIN
 from .coordinator import InnovaCoordinator
@@ -221,56 +222,52 @@ class InnovaEntity(CoordinatorEntity[InnovaCoordinator], ClimateEntity):
             return SWING_OFF
 
     async def async_set_hvac_mode(self, hvac_mode: str) -> None:
-        if hvac_mode == HVACMode.OFF:
-            await self.coordinator.innova.power_off()
-        if hvac_mode == HVACMode.COOL:
-            await self.coordinator.innova.set_cooling()
-        if hvac_mode == HVACMode.HEAT:
-            await self.coordinator.innova.set_heating()
-        if hvac_mode == HVACMode.DRY:
-            await self.coordinator.innova.set_dehumidifying()
-        if hvac_mode == HVACMode.FAN_ONLY:
-            await self.coordinator.innova.set_fan_only()
-        if hvac_mode == HVACMode.HEAT_COOL:
-            await self.coordinator.innova.set_auto()
-        self.coordinator.async_update_listeners()
+        api = self.coordinator.innova
+        commands = {
+            HVACMode.OFF: api.power_off,
+            HVACMode.COOL: api.set_cooling,
+            HVACMode.HEAT: api.set_heating,
+            HVACMode.DRY: api.set_dehumidifying,
+            HVACMode.FAN_ONLY: api.set_fan_only,
+            HVACMode.HEAT_COOL: api.set_auto,
+        }
+        await self.coordinator.command(
+            "power", commands[hvac_mode], lambda: self.hvac_mode == hvac_mode
+        )
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        if preset_mode == PRESET_SLEEP:
-            await self.coordinator.innova.night_mode_on()
-        if preset_mode == PRESET_NONE:
-            await self.coordinator.innova.night_mode_off()
-        self.coordinator.async_update_listeners()
+        api = self.coordinator.innova
+        await self.coordinator.command(
+            "fan", api.night_mode_on if preset_mode == PRESET_SLEEP else api.night_mode_off,
+            lambda: self.preset_mode == preset_mode,
+        )
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
-        if fan_mode == FAN_AUTO:
-            await self.coordinator.innova.set_fan_speed(FanSpeed.AUTO)
-        if fan_mode == FAN_LOW:
-            await self.coordinator.innova.set_fan_speed(FanSpeed.LOW)
-        if fan_mode == FAN_MEDIUM:
-            await self.coordinator.innova.set_fan_speed(FanSpeed.MEDIUM)
-        if fan_mode == FAN_HIGH:
-            await self.coordinator.innova.set_fan_speed(FanSpeed.HIGH)
-        self.coordinator.async_update_listeners()
+        speed = next(speed for speed, name in FAN_MAPPINGS.items() if name == fan_mode)
+        await self.coordinator.command(
+            "fan", partial(self.coordinator.innova.set_fan_speed, speed),
+            lambda: self.fan_mode == fan_mode,
+        )
 
     async def async_set_swing_mode(self, swing_mode: str) -> None:
-        if swing_mode == SWING_ON:
-            await self.coordinator.innova.rotation_on()
-        if swing_mode == SWING_OFF:
-            await self.coordinator.innova.rotation_off()
-        self.coordinator.async_update_listeners()
+        api = self.coordinator.innova
+        await self.coordinator.command(
+            "swing", api.rotation_on if swing_mode == SWING_ON else api.rotation_off,
+            lambda: self.swing_mode == swing_mode,
+        )
 
     async def async_set_temperature(self, **kwargs):
-        """Set new target temperature."""
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is None:
             return
-        await self.coordinator.innova.set_temperature(temperature)
-        self.coordinator.async_update_listeners()
+        await self.coordinator.command(
+            "temperature", partial(self.coordinator.innova.set_temperature, temperature),
+            lambda: self.coordinator.innova.target_temperature == temperature,
+        )
 
     async def async_turn_on(self) -> None:
-        await self.coordinator.innova.power_on()
-        self.coordinator.async_update_listeners()
+        api = self.coordinator.innova
+        await self.coordinator.command("power", api.power_on, lambda: api.power)
 
     async def async_turn_off(self) -> None:
-        await self.coordinator.innova.power_off()
-        self.coordinator.async_update_listeners()
+        api = self.coordinator.innova
+        await self.coordinator.command("power", api.power_off, lambda: not api.power)

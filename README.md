@@ -7,6 +7,24 @@
 
 Custom Component for controlling some Innova Heat and A/C products through [Home Assistant](https://www.home-assistant.io/) ([2.0](https://www.innovaenergie.com/prodotti/climatizzatore-senza-unita-esterna/2.0-verticale/) and [AirLeaf](https://www.innovaenergie.com/prodotti/fancoils/airleaf/) currently supported)
 
+## Verified local control
+
+This branch keeps the upstream Python client. It coordinates reads and commands
+per device. After a failed poll it retries after 5, 15 and 45 seconds with up
+to one extra second of jitter. Initial setup and units already offline use
+Home Assistant's normal retry or polling schedule.
+
+A command is checked with a fresh status request. A missing reply never
+justifies repeating a write on its own. A newer request for the same setting
+supersedes pending retries. Power and HVAC mode share a key, as do preset
+and fan mode. Commands have a 150-second overall deadline. Entry diagnostics
+include the last successful read, read duration, failures and retry count.
+
+For this branch copy the complete `custom_components/innova` directory and
+restart Home Assistant. Installing the upstream package through HACS will
+replace these changes. Run `python -m unittest discover -s tests` with
+Home Assistant and the manifest dependency installed.
+
 ## Installation
 
 ### HACS

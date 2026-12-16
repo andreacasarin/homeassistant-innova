@@ -39,7 +39,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        hass.data[DOMAIN].pop(entry.entry_id)
+        hass.data[DOMAIN].pop(entry.entry_id).cancel_commands()
 
     return unload_ok
 
@@ -73,7 +73,7 @@ async def _async_update_coordinator(hass: HomeAssistant, entry: ConfigEntry, api
     scan_interval_seconds = entry.options.get("scan_interval", DEFAULT_SCAN_INTERVAL)
     scan_interval = timedelta(seconds=scan_interval_seconds)
 
-    coordinator = create_coordinator(hass, api, scan_interval)
+    coordinator = create_coordinator(hass, api, scan_interval, entry)
     await coordinator.async_config_entry_first_refresh()
 
     # Save the coordinator in hass.data
@@ -82,14 +82,15 @@ async def _async_update_coordinator(hass: HomeAssistant, entry: ConfigEntry, api
     return coordinator
 
 
-def create_coordinator(hass: HomeAssistant, api: Innova, scan_interval: timedelta) -> InnovaCoordinator:
+def create_coordinator(hass: HomeAssistant, api: Innova, scan_interval: timedelta, entry: ConfigEntry) -> InnovaCoordinator:
     """Create the coordinator with the provided scan interval."""
     coordinator = InnovaCoordinator(
         hass,
         api,
         _LOGGER,
         name=DOMAIN,
-        update_interval=scan_interval
+        update_interval=scan_interval,
+        entry=entry,
     )
 
     return coordinator
