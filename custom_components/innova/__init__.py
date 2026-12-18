@@ -1,4 +1,5 @@
 """The Innova component."""
+
 from __future__ import annotations
 
 import logging
@@ -8,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from innova_controls.innova import Innova
+from innova_controls.verified import VerifiedClient
 
 from .const import DOMAIN, DEFAULT_SCAN_INTERVAL
 from .coordinator import InnovaCoordinator
@@ -23,10 +24,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})
     host = entry.data[CONF_HOST]
     session = async_get_clientsession(hass)
-    api = Innova(http_session=session, host=host)
+    api = VerifiedClient(http_session=session, host=host)
 
-    # Get the scan interval from options, falling back to the default
-    coordinator = await _async_update_coordinator(hass, entry, api)
+    coordinator = InnovaCoordinator(
+        hass,
+        api,
+        _LOGGER,
+        name=DOMAIN,
+        update_interval=_scan_interval(entry),
+        entry=entry,
+    )
+    await coordinator.async_config_entry_first_refresh()
+    hass.data[DOMAIN][entry.entry_id] = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -46,50 +55,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Handle options update."""
-    host = entry.data[CONF_HOST]
-    session = async_get_clientsession(hass)
-    api = Innova(http_session=session, host=host)
-    
-    # Reinitialize the coordinator with updated options
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    scan_interval_seconds = entry.options.get("scan_interval", DEFAULT_SCAN_INTERVAL)
-    scan_interval = timedelta(seconds=scan_interval_seconds)
-
-    # Dynamically update the polling interval
-    coordinator.update_interval = scan_interval
-
-    # Trigger an immediate refresh of the entities
+    coordinator.update_interval = _scan_interval(entry)
     await coordinator.async_refresh()
 
-    # Unload the existing platforms
-    await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
-    # Recreate entities by setting up platforms again
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-
-async def _async_update_coordinator(hass: HomeAssistant, entry: ConfigEntry, api: Innova):
-    """Helper function to update the coordinator."""
-    scan_interval_seconds = entry.options.get("scan_interval", DEFAULT_SCAN_INTERVAL)
-    scan_interval = timedelta(seconds=scan_interval_seconds)
-
-    coordinator = create_coordinator(hass, api, scan_interval)
-    await coordinator.async_config_entry_first_refresh()
-
-    # Save the coordinator in hass.data
-    hass.data[DOMAIN][entry.entry_id] = coordinator
-
-    return coordinator
-
-
-def create_coordinator(hass: HomeAssistant, api: Innova, scan_interval: timedelta) -> InnovaCoordinator:
-    """Create the coordinator with the provided scan interval."""
-    coordinator = InnovaCoordinator(
-        hass,
-        api,
-        _LOGGER,
-        name=DOMAIN,
-        update_interval=scan_interval
-    )
-
-    return coordinator
+def _scan_interval(entry: ConfigEntry) -> timedelta:
+    return timedelta(seconds=entry.options.get("scan_interval", DEFAULT_SCAN_INTERVAL))

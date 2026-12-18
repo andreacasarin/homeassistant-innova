@@ -7,6 +7,34 @@
 
 Custom Component for controlling some Innova Heat and A/C products through [Home Assistant](https://www.home-assistant.io/) ([2.0](https://www.innovaenergie.com/prodotti/climatizzatore-senza-unita-esterna/2.0-verticale/) and [AirLeaf](https://www.innovaenergie.com/prodotti/fancoils/airleaf/) currently supported)
 
+## Verified local control
+
+This development branch uses the [innova-controls fork](https://github.com/andreacasarin/innova-controls/tree/reliable-local-control).
+The manifest and test requirements pin the same archive by commit and package
+version. Installing dependencies requires access to the archive. Once installed,
+the integration only contacts the local controller.
+
+Each entry serializes polling and actions. Failed routine polls retry after
+5, 15 and 45 seconds plus jitter. Setup and existing outages keep the usual
+Home Assistant schedule. Commands use a fresh reading for verification. A
+retry reads again before sending and only repeats a confirmed mismatch.
+A newer request for the same setting supersedes pending retries. The overall
+action deadline is 150 seconds.
+
+### Development tests
+
+Use Python 3.14 in an isolated environment. The tests simulate HTTP responses
+and exercise the installed client without contacting hardware.
+
+```sh
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+```
+
+When updating the client, bump its package version and update both pins together.
+The archive fragment lets Home Assistant recognize the installed version on
+subsequent starts.
+
 ## Installation
 
 ### HACS
@@ -25,21 +53,9 @@ From there, jump to the [configuration](#configuration) of this readme to contin
 
 You can also manually install as a custom component on your Home Assistant installation.
 
-Follow these steps:
-
-* In Home Assistant's config directory, you need to create a custom_components and an innova folder under it.
-  * config/custom_components/innova
-* In this directory, you need to copy these files from this repository:
-  * [translations](custom_components/innova/translations/)
-  * [\_\_init\_\_.py](custom_components/innova/__init__.py)
-  * [climate.py](custom_components/innova/climate.py)
-  * [config_flow.py](custom_components/innova/config_flow.py)
-  * [const.py](custom_components/innova/const.py)
-  * [coordinator.py](custom_components/innova/coordinator.py)
-  * [device_info.py](custom_components/innova/device_info.py)
-  * [manifest.json](custom_components/innova/manifest.json)
-  * [sensor.py](custom_components/innova/sensor.py)
-  * [string.json](custom_components/innova/string.json)
+Copy the entire [custom_components/innova](custom_components/innova) directory
+into the `custom_components` directory in your Home Assistant configuration.
+Restart Home Assistant before adding the integration.
 
 ### Configuration
 

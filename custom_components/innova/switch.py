@@ -4,6 +4,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from innova_controls.verified import Command
 
 from .const import DOMAIN
 from .coordinator import InnovaCoordinator
@@ -51,15 +52,13 @@ class InnovaSchedulingSwitch(InnovaBaseSwitch):
 
     @property
     def is_on(self) -> bool | None:
-        return self.coordinator.innova.scheduling_mode
+        return self.coordinator.data.scheduling_mode
 
     async def async_turn_on(self) -> None:
-        await self.coordinator.innova.set_scheduling_on()
-        self.coordinator.async_update_listeners()
+        await self.coordinator.async_command("schedule", Command.schedule(True))
 
     async def async_turn_off(self) -> None:
-        await self.coordinator.innova.set_scheduling_off()
-        self.coordinator.async_update_listeners()
+        await self.coordinator.async_command("schedule", Command.schedule(False))
 
 
 class InnovaKeyboardLockSwitch(InnovaBaseSwitch):
@@ -70,12 +69,10 @@ class InnovaKeyboardLockSwitch(InnovaBaseSwitch):
 
     @property
     def is_on(self) -> bool | None:
-        return self.coordinator.innova.keyboard_locked
+        return self.coordinator.data.keyboard_locked
 
     async def async_turn_on(self) -> None:
-        await self.coordinator.innova.lock_keyboard()
-        self.coordinator.async_update_listeners()
+        await self.coordinator.async_command("keyboard", Command.keyboard(True))
 
     async def async_turn_off(self) -> None:
-        await self.coordinator.innova.unlock_keyboard()
-        self.coordinator.async_update_listeners()
+        await self.coordinator.async_command("keyboard", Command.keyboard(False))

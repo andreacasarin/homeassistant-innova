@@ -31,8 +31,7 @@ async def async_setup_entry(
 class InnovaTemperatureSensor(CoordinatorEntity, SensorEntity):
     def __init__(self, coordinator: InnovaCoordinator) -> None:
         super().__init__(coordinator)
-        self._innova = coordinator.innova
-        self._device_info = InnovaDeviceInfo(self._innova)
+        self._device_info = InnovaDeviceInfo(coordinator.innova)
 
     @property
     def state_class(self) -> SensorStateClass | str | None:
@@ -61,8 +60,8 @@ class InnovaAmbientSensor(InnovaTemperatureSensor):
         return f"{self._device_info.name}-{self.device_class}"
 
     @property
-    def native_value(self) -> int:
-        return self._innova.ambient_temp
+    def native_value(self) -> float | None:
+        return self.coordinator.innova.ambient_temp
 
     @property
     def unique_id(self) -> str | None:
@@ -78,8 +77,8 @@ class InnovaWaterSensor(InnovaTemperatureSensor):
         return f"{self._device_info.name}-water-{self.device_class}"
 
     @property
-    def native_value(self) -> int:
-        return self._innova.water_temp
+    def native_value(self) -> float | None:
+        return self.coordinator.data.water_temperature
 
     @property
     def unique_id(self) -> str | None:

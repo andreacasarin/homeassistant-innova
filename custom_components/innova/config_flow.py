@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from innova_controls.innova import Innova
+from innova_controls.verified import VerifiedClient
 
 from .const import DOMAIN
 from .options_flow import InnovaOptionsFlowHandler
@@ -32,8 +32,8 @@ async def validate_connectivity(
     Data has the keys from STEP_USER_DATA_SCHEMA with values provided by the user."""
 
     session = async_get_clientsession(hass)
-    innova = Innova(http_session=session, host=data["host"])
-    if not await innova.async_update():
+    innova = VerifiedClient(http_session=session, host=data["host"])
+    if await innova.read() is None:
         raise CannotConnect
     
     # Return info that you want to store in the config entry.

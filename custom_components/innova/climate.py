@@ -9,15 +9,16 @@ from homeassistant.components.climate.const import (FAN_AUTO, FAN_HIGH,
                                                     PRESET_NONE, PRESET_SLEEP,
                                                     SWING_OFF, SWING_ON)
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import (ATTR_TEMPERATURE, PRECISION_HALVES,
-                                 PRECISION_TENTHS, PRECISION_WHOLE,
+from homeassistant.const import (ATTR_TEMPERATURE, PRECISION_TENTHS,
                                  UnitOfTemperature)
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from innova_controls.fan_speed import FanSpeed
 from innova_controls.mode import Mode
+from innova_controls.verified import Command
 
 from .const import DOMAIN
 from .coordinator import InnovaCoordinator
@@ -149,7 +150,7 @@ class InnovaEntity(CoordinatorEntity[InnovaCoordinator], ClimateEntity):
                 return HVACAction.HEATING
             else:
                 return HVACAction.IDLE
-        return HVACAction.IDLE
+        return None
 
     @property
     def hvac_mode(self):
@@ -157,34 +158,19 @@ class InnovaEntity(CoordinatorEntity[InnovaCoordinator], ClimateEntity):
         if not self.coordinator.innova.power:
             return HVACMode.OFF
 
-        if self.coordinator.innova.mode.is_cooling:
-            return HVACMode.COOL
-        if self.coordinator.innova.mode.is_heating:
-            return HVACMode.HEAT
-        if self.coordinator.innova.mode.is_dehumidifying:
-            return HVACMode.DRY
-        if self.coordinator.innova.mode.is_fan_only:
-            return HVACMode.FAN_ONLY
-        if self.coordinator.innova.mode.is_auto:
-            return HVACMode.HEAT_COOL
-        return HVACMode.OFF
+        return _hvac_mode(self.coordinator.innova.mode)
 
     @property
     def hvac_modes(self):
         """Return available HVAC modes."""
-        modes = [HVACMode.OFF]
-        for mode in self.coordinator.innova.supported_modes:
-            if mode.is_cooling:
-                modes.append(HVACMode.COOL)
-            elif mode.is_heating:
-                modes.append(HVACMode.HEAT)
-            elif mode.is_dehumidifying:
-                modes.append(HVACMode.DRY)
-            elif mode.is_fan_only:
-                modes.append(HVACMode.FAN_ONLY)
-            elif mode.is_auto:
-                modes.append(HVACMode.HEAT_COOL)
-        return modes
+        return [HVACMode.OFF, *self._supported_modes()]
+
+    def _supported_modes(self) -> dict[HVACMode, Mode]:
+        return {
+            ha_mode: mode
+            for mode in self.coordinator.innova.supported_modes
+            if (ha_mode := _hvac_mode(mode)) is not None
+        }
 
     @property
     def preset_modes(self) -> list[str] | None:
@@ -192,85 +178,92 @@ class InnovaEntity(CoordinatorEntity[InnovaCoordinator], ClimateEntity):
 
     @property
     def preset_mode(self) -> str | None:
-        if self.coordinator.innova.night_mode == True:
-            return PRESET_SLEEP
-        if self.coordinator.innova.night_mode == False:
-            return PRESET_NONE
-        return None
+        night = self.coordinator.data.night_mode
+        if night is None:
+            return None
+        return PRESET_SLEEP if night else PRESET_NONE
 
     @property
-    def fan_modes(self) -> list[str] | None:
-        return [FAN_MAPPINGS[fan] for fan in self.coordinator.innova.supported_fan_speeds]
+    def fan_modes(self) -> list[str]:
+        return [
+            FAN_MAPPINGS[fan] for fan in self.coordinator.innova.supported_fan_speeds
+        ]
 
     @property
     def fan_mode(self) -> str | None:
-        current_mode = self.coordinator.innova.fan_speed
-        if current_mode in FAN_MAPPINGS:
-            return FAN_MAPPINGS[current_mode]
-        return None
+        return FAN_MAPPINGS.get(self.coordinator.data.fan_speed)
 
     @property
-    def swing_modes(self) -> list[str] | None:
+    def swing_modes(self) -> list[str]:
         return [SWING_OFF, SWING_ON]
 
     @property
     def swing_mode(self) -> str | None:
-        if self.coordinator.innova.rotation:
-            return SWING_ON
-        else:
-            return SWING_OFF
+        rotation = self.coordinator.data.rotation
+        if rotation is None:
+            return None
+        return SWING_ON if rotation else SWING_OFF
 
     async def async_set_hvac_mode(self, hvac_mode: str) -> None:
         if hvac_mode == HVACMode.OFF:
-            await self.coordinator.innova.power_off()
-        if hvac_mode == HVACMode.COOL:
-            await self.coordinator.innova.set_cooling()
-        if hvac_mode == HVACMode.HEAT:
-            await self.coordinator.innova.set_heating()
-        if hvac_mode == HVACMode.DRY:
-            await self.coordinator.innova.set_dehumidifying()
-        if hvac_mode == HVACMode.FAN_ONLY:
-            await self.coordinator.innova.set_fan_only()
-        if hvac_mode == HVACMode.HEAT_COOL:
-            await self.coordinator.innova.set_auto()
-        self.coordinator.async_update_listeners()
+            await self.async_turn_off()
+            return
+        mode = self._supported_modes().get(hvac_mode)
+        if mode is None:
+            raise ServiceValidationError(f"Unsupported HVAC mode: {hvac_mode}")
+        await self.coordinator.async_command("power", Command.mode(mode))
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        if preset_mode == PRESET_SLEEP:
-            await self.coordinator.innova.night_mode_on()
-        if preset_mode == PRESET_NONE:
-            await self.coordinator.innova.night_mode_off()
-        self.coordinator.async_update_listeners()
+        if preset_mode not in self.preset_modes:
+            raise ServiceValidationError(f"Unsupported preset: {preset_mode}")
+        await self.coordinator.async_command(
+            "fan", Command.night(preset_mode == PRESET_SLEEP)
+        )
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
-        if fan_mode == FAN_AUTO:
-            await self.coordinator.innova.set_fan_speed(FanSpeed.AUTO)
-        if fan_mode == FAN_LOW:
-            await self.coordinator.innova.set_fan_speed(FanSpeed.LOW)
-        if fan_mode == FAN_MEDIUM:
-            await self.coordinator.innova.set_fan_speed(FanSpeed.MEDIUM)
-        if fan_mode == FAN_HIGH:
-            await self.coordinator.innova.set_fan_speed(FanSpeed.HIGH)
-        self.coordinator.async_update_listeners()
+        if fan_mode not in self.fan_modes:
+            raise ServiceValidationError(f"Unsupported fan mode: {fan_mode}")
+        speed = next(speed for speed, name in FAN_MAPPINGS.items() if name == fan_mode)
+        await self.coordinator.async_command("fan", Command.fan(speed))
 
     async def async_set_swing_mode(self, swing_mode: str) -> None:
-        if swing_mode == SWING_ON:
-            await self.coordinator.innova.rotation_on()
-        if swing_mode == SWING_OFF:
-            await self.coordinator.innova.rotation_off()
-        self.coordinator.async_update_listeners()
+        if (
+            swing_mode not in self.swing_modes
+            or not self.coordinator.innova.supports_swing
+        ):
+            raise ServiceValidationError(f"Unsupported swing mode: {swing_mode}")
+        await self.coordinator.async_command(
+            "swing", Command.rotation(swing_mode == SWING_ON)
+        )
 
     async def async_set_temperature(self, **kwargs):
-        """Set new target temperature."""
+        """Set a target in degrees Celsius."""
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is None:
             return
-        await self.coordinator.innova.set_temperature(temperature)
-        self.coordinator.async_update_listeners()
+        if not self.min_temp <= temperature <= self.max_temp:
+            raise ServiceValidationError(
+                f"Unsupported target temperature: {temperature}"
+            )
+        await self.coordinator.async_command(
+            "temperature", Command.temperature(temperature)
+        )
 
     async def async_turn_on(self) -> None:
-        await self.coordinator.innova.power_on()
-        self.coordinator.async_update_listeners()
+        await self.coordinator.async_command("power", Command.power(True))
 
     async def async_turn_off(self) -> None:
-        await self.coordinator.innova.power_off()
-        self.coordinator.async_update_listeners()
+        await self.coordinator.async_command("power", Command.power(False))
+
+
+def _hvac_mode(mode: Mode) -> HVACMode | None:
+    if mode.is_cooling:
+        return HVACMode.COOL
+    if mode.is_heating:
+        return HVACMode.HEAT
+    if mode.is_dehumidifying:
+        return HVACMode.DRY
+    if mode.is_fan_only:
+        return HVACMode.FAN_ONLY
+    if mode.is_auto:
+        return HVACMode.HEAT_COOL
+    return None
