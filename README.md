@@ -9,10 +9,11 @@ Custom Component for controlling some Innova Heat and A/C products through [Home
 
 ## Verified local control
 
-This development branch uses the [innova-controls fork](https://github.com/andreacasarin/innova-controls/tree/reliable-local-control).
-The manifest and test requirements pin the same archive by commit and package
-version. Installing dependencies requires access to the archive. Once installed,
-the integration only contacts the local controller.
+The manifest and test requirements use the archive of the
+[`reliable-local-control` branch](https://github.com/andreacasarin/innova-controls/tree/reliable-local-control)
+of the client fork. Pushing a client fix to that branch makes it available
+for the next fresh install without editing the integration. Installing or
+refreshing the client requires network access. Device control stays local.
 
 Each entry serializes polling and actions. Failed routine polls retry after
 5, 15 and 45 seconds plus jitter. Setup and existing outages keep the usual
@@ -31,9 +32,18 @@ python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
-When updating the client, bump its package version and update both pins together.
-The archive fragment lets Home Assistant recognize the installed version on
-subsequent starts.
+To test a new client commit in an existing virtual environment, refresh
+the branch archive even if the package version has stayed the same.
+
+```sh
+python -m uv pip install --reinstall-package innova-controls -r requirements.txt
+python -m unittest discover -s tests -v
+```
+
+Home Assistant uses the version in the URL fragment to recognize an installed
+client offline. Restarting Home Assistant does not fetch every branch change.
+When changing the client package version, update the fragment in both files.
+For a stable release, use a published version or an immutable revision.
 
 ## Installation
 

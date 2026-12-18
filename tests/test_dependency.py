@@ -19,7 +19,9 @@ class TestDependency(TestCase):
         self.assertTrue(is_installed(requirement))
         if requirement.startswith("https://"):
             source = distribution("innova-controls").read_text("direct_url.json")
-            self.assertIsNotNone(
-                source, "Install the pinned client from requirements.txt"
+            self.assertIsNotNone(source, "Refresh the client from requirements.txt")
+            self.assertEqual(
+                json.loads(source)["url"],
+                requirement.split("#")[0],
+                "Refresh the client as described in README.md",
             )
-            self.assertEqual(json.loads(source)["url"], requirement.split("#")[0])
