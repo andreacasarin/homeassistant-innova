@@ -14,5 +14,5 @@
   "requirements": [
     "https://github.com/andreacasarin/innova-controls/archive/refs/heads/reliable-local-control.zip#innova-controls==2.2.4+verified.1"
   ],
-  "version": "1.5.3.post2"
+  "version": "1.5.3.post3"
 }

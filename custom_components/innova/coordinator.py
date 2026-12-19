@@ -14,6 +14,7 @@ from innova_controls.status import Status
 from innova_controls.verified import Command, VerifiedClient
 
 BACKOFF = (5, 15, 45)
+RECOVERY_DELAYS = (30, 60, 120)
 COMMAND_TIMEOUT = 150
 
 
@@ -42,6 +43,7 @@ class InnovaCoordinator(DataUpdateCoordinator[Status]):
         self._io = asyncio.Lock()
         self._stopped = asyncio.Event()
         self._pending: dict[str, asyncio.Event] = {}
+        self._recovery_delays = iter(RECOVERY_DELAYS)
 
     @property
     def innova(self) -> InnovaDevice:
@@ -60,7 +62,7 @@ class InnovaCoordinator(DataUpdateCoordinator[Status]):
             raise asyncio.CancelledError
 
     async def _async_update_data(self) -> Status:
-        """Leave initial setup and established outages on HA's normal schedule."""
+        """Retry routine polls, then let Home Assistant schedule single probes."""
         previous = self.data
         delays = BACKOFF if previous is not None and self.last_update_success else ()
         for delay in (0, *delays):
@@ -74,8 +76,22 @@ class InnovaCoordinator(DataUpdateCoordinator[Status]):
                 status = await self.api.read()
                 self._check_active()
                 if status is not None:
+                    self._recovery_delays = iter(RECOVERY_DELAYS)
                     return status
-        raise UpdateFailed("Innova connection issue")
+        if previous is None:
+            raise UpdateFailed("Innova connection issue")
+
+        retry_after = next(self._recovery_delays, None)
+        if (
+            retry_after
+            and self.update_interval
+            and retry_after >= self.update_interval.total_seconds()
+        ):
+            retry_after = None
+        message = "Innova connection issue"
+        if delays:
+            message += f" after {len(delays) + 1} attempts"
+        raise UpdateFailed(message, retry_after=retry_after)
 
     async def async_command(self, key: str, command: Command) -> None:
         """Bound each action and supersede obsolete attempts for the same key."""
@@ -104,6 +120,7 @@ class InnovaCoordinator(DataUpdateCoordinator[Status]):
                         if obsolete():
                             return
                         if result.status is not None:
+                            self._recovery_delays = iter(RECOVERY_DELAYS)
                             self.async_set_updated_data(result.status)
                         if result.matches:
                             return

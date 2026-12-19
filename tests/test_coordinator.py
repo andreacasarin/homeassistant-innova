@@ -72,6 +72,7 @@ class TestPolling(IsolatedAsyncioTestCase):
         with self.assertRaises(ConfigEntryNotReady):
             await self.unit.async_config_entry_first_refresh()
         self.http.get.assert_awaited_once()
+        self.assertIsNone(self.unit.last_exception.retry_after)
 
     async def test_transient_failure(self):
         await self.unit.async_config_entry_first_refresh()
@@ -98,6 +99,42 @@ class TestPolling(IsolatedAsyncioTestCase):
         self.assertEqual(
             [a.args[1] for a in wait.await_args_list], [5.25, 15.25, 45.25]
         )
+
+    async def test_outage_reschedules_one_read_and_logs_once(self):
+        self.unit.update_interval = timedelta(seconds=180)
+        await self.unit.async_config_entry_first_refresh()
+        self.addCleanup(self.unit.async_add_listener(Mock()))
+        self.http.get.return_value = response()
+        loop = asyncio.get_running_loop()
+        with (
+            patch.object(coordinator, "_wait"),
+            patch.object(loop, "call_at", wraps=loop.call_at) as schedule,
+            self.assertLogs(__name__, level="WARNING") as logs,
+        ):
+            for delay in (30, 60, 120, 180, 180):
+                schedule.reset_mock()
+                await self.unit.async_refresh()
+                self.assertFalse(self.unit.last_update_success)
+                self.assertAlmostEqual(
+                    schedule.call_args.args[0] - loop.time(), delay, delta=1.1
+                )
+        self.assertEqual(self.http.get.await_count, 1 + 4 + 4)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("4 attempts", logs.records[0].getMessage())
+
+    async def test_short_interval_and_fresh_outage_after_recovery(self):
+        self.unit.update_interval = timedelta(seconds=45)
+        await self.unit.async_config_entry_first_refresh()
+        self.http.get.side_effect = [response()] * 5 + [status()] + [response()] * 4
+        with patch.object(coordinator, "_wait"):
+            await self.unit.async_refresh()
+            self.assertEqual(self.unit.last_exception.retry_after, 30)
+            await self.unit.async_refresh()
+            self.assertIsNone(self.unit.last_exception.retry_after)
+            await self.unit.async_refresh()
+            self.assertTrue(self.unit.last_update_success)
+            await self.unit.async_refresh()
+            self.assertEqual(self.unit.last_exception.retry_after, 30)
 
     async def test_poll_and_platforms_share_one_lock_per_entry(self):
         await self.unit.async_config_entry_first_refresh()
