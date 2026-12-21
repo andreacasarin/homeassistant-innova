@@ -29,7 +29,7 @@ from custom_components.innova.switch import (
 
 def response(result=None, model="002"):
     data = {"success": result is not None, "deviceType": model, "RESULT": result}
-    return Mock(status=200, json=AsyncMock(return_value=data))
+    return Mock(status=200, read=AsyncMock(), json=AsyncMock(return_value=data))
 
 
 def status(**fields):
@@ -49,6 +49,9 @@ def status(**fields):
 
 
 def make_unit(session):
+    session.request.side_effect = lambda method, *args, **kwargs: getattr(
+        session, method.lower()
+    )(*args, **kwargs)
     hass = Mock(loop=asyncio.get_running_loop(), is_stopping=False)
     entry = Mock(state=ConfigEntryState.SETUP_IN_PROGRESS, pref_disable_polling=False)
     return coordinator.InnovaCoordinator(
@@ -77,9 +80,13 @@ class TestPolling(IsolatedAsyncioTestCase):
     async def test_transient_failure(self):
         await self.unit.async_config_entry_first_refresh()
         self.http.get.side_effect = [response(), status(sp=220)]
-        with patch.object(coordinator, "_wait") as wait:
+        with (
+            patch.object(coordinator, "_wait") as wait,
+            self.assertLogs(__name__, level="DEBUG") as logs,
+        ):
             await self.unit.async_refresh()
         self.assertTrue(self.unit.last_update_success)
+        self.assertIn("Poll recovered on attempt 2", "\n".join(logs.output))
         self.assertEqual(self.unit.innova.target_temperature, 22)
         self.assertEqual(wait.await_args.args[1], 5.25)
 
@@ -235,11 +242,13 @@ class TestCommands(IsolatedAsyncioTestCase):
         await self.setup_device(status(), status(sp=225, ta=210, tw=305))
         ambient = InnovaAmbientSensor(self.unit)
         water = InnovaWaterSensor(self.unit)
-        await self.climate.async_set_temperature(temperature=22.5)
+        with self.assertNoLogs(__name__, level="INFO"):
+            await self.climate.async_set_temperature(temperature=22.5)
         self.assertEqual(self.posts, ["set/setpoint"])
         self.assertEqual(self.http.post.await_args.kwargs["json"], {"temp": 225})
         self.http.get.assert_awaited_once()
-        self.assertEqual(self.climate.target_temperature, 22.5)
+        self.assertEqual(self.climate.native_target_temperature, 22.5)
+        self.assertEqual(self.climate.native_current_temperature, 21)
         self.assertEqual(ambient.native_value, 21)
         self.assertEqual(water.native_value, 30.5)
 
@@ -248,7 +257,10 @@ class TestCommands(IsolatedAsyncioTestCase):
 
         self.http.post.side_effect = ServerTimeoutError()
         await self.setup_device(status(), status(), status(sp=220))
-        await self.climate.async_set_temperature(temperature=22)
+        with self.assertLogs(__name__, level="DEBUG") as logs:
+            await self.climate.async_set_temperature(temperature=22)
+        self.assertIn("Verified temperature on attempt 2", "\n".join(logs.output))
+        self.assertTrue(all(entry.levelno == logging.DEBUG for entry in logs.records))
         self.http.post.assert_awaited_once()
         self.assertEqual(self.http.get.await_count, 2)
         self.wait.assert_awaited_once()
@@ -286,6 +298,7 @@ class TestCommands(IsolatedAsyncioTestCase):
             response({"ta": 200, "sp": 220}),
             Mock(
                 status=200,
+                read=AsyncMock(),
                 json=AsyncMock(return_value={"success": True, "RESULT": None}),
             ),
             status(ps="1"),
@@ -312,6 +325,60 @@ class TestCommands(IsolatedAsyncioTestCase):
         await self.unit.async_refresh()
         self.assertTrue(self.climate.available)
         self.assertEqual(self.climate.hvac_mode, HVACMode.OFF)
+
+    async def test_command_outage_schedules_single_reads_until_recovery(self):
+        self.unit.update_interval = timedelta(seconds=180)
+        await self.setup_device(status(), *[response()] * 7, status(ps=0))
+        self.addCleanup(self.unit.async_add_listener(Mock()))
+        loop = asyncio.get_running_loop()
+        with (
+            patch.object(loop, "call_at", wraps=loop.call_at) as schedule,
+            self.assertLogs(__name__, level="WARNING") as logs,
+        ):
+            with self.assertRaises(HomeAssistantError):
+                await self.climate.async_turn_off()
+            self.assertFalse(self.climate.available)
+            for count, delay in enumerate((30, 60, 120, 180, 180), start=4):
+                if count > 4:
+                    schedule.reset_mock()
+                    await self.unit.async_refresh()
+                self.assertEqual(self.http.get.await_count, count)
+                self.assertAlmostEqual(
+                    schedule.call_args.args[0] - loop.time(), delay, delta=1.1
+                )
+        self.assertTrue(self.climate.available)
+        self.assertEqual(self.posts, ["power/off"])
+        self.assertEqual(len(logs.records), 1)
+
+    async def test_another_failed_command_does_not_restart_recovery(self):
+        await self.setup_device(status(), *[response()] * 9)
+        self.addCleanup(self.unit.async_add_listener(Mock()))
+        with self.assertRaises(HomeAssistantError):
+            await self.climate.async_turn_off()
+        await self.unit.async_refresh()
+        self.assertEqual(self.unit.last_exception.retry_after, 60)
+        with self.assertRaises(HomeAssistantError):
+            await self.climate.async_turn_off()
+        self.assertEqual(self.unit.last_exception.retry_after, 60)
+
+    async def test_command_outage_respects_short_polling_interval(self):
+        self.unit.update_interval = timedelta(seconds=15)
+        await self.setup_device(status(), *[response()] * 4)
+        self.addCleanup(self.unit.async_add_listener(Mock()))
+        with self.assertRaises(HomeAssistantError):
+            await self.climate.async_turn_off()
+        self.assertFalse(self.climate.available)
+        self.assertIsNone(self.unit.last_exception.retry_after)
+
+    async def test_command_failure_does_not_enable_disabled_polling(self):
+        self.unit.config_entry.pref_disable_polling = True
+        await self.setup_device(status(), *[response()] * 4)
+        self.addCleanup(self.unit.async_add_listener(Mock()))
+        with patch.object(self.unit, "_schedule_refresh") as schedule:
+            with self.assertRaises(HomeAssistantError):
+                await self.climate.async_turn_off()
+            schedule.assert_not_called()
+        self.assertFalse(self.climate.available)
 
     async def test_missing_optional_field_is_not_false(self):
         await self.setup_device(
@@ -450,6 +517,7 @@ class TestCommands(IsolatedAsyncioTestCase):
 
     async def test_deadline_includes_io_and_releases_lock(self):
         await self.setup_device(status(), status(ps=0))
+        self.addCleanup(self.unit.async_add_listener(Mock()))
         self.http.post.side_effect = [status(), status()]
 
         async def hang(*args, **kwargs):
@@ -459,8 +527,11 @@ class TestCommands(IsolatedAsyncioTestCase):
         with patch.object(coordinator, "COMMAND_TIMEOUT", 0):
             with self.assertRaisesRegex(HomeAssistantError, "Timed out"):
                 await self.climate.async_turn_off()
+        self.assertFalse(self.climate.available)
+        self.assertEqual(self.unit.last_exception.retry_after, 30)
         self.http.get.side_effect = [status(ps=0)]
         await self.climate.async_turn_off()
+        self.assertTrue(self.climate.available)
         self.assertFalse(self.unit.innova.power)
 
     async def test_converted_temperature_is_verified_at_device_precision(self):

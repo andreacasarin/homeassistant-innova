@@ -19,11 +19,21 @@ Each entry serializes polling and actions. Failed routine polls retry after
 5, 15 and 45 seconds plus jitter. After all four attempts fail, Home Assistant
 schedules single recovery reads after 30, 60 and 120 seconds, then returns to
 the configured interval. Shorter configured intervals always take precedence.
-A confirmed reading restores normal polling. Setup keeps Home Assistant's
-usual schedule. Commands use a fresh reading for verification. A
+The same recovery schedule applies if command verification exhausts its
+attempts or times out after starting I/O without any fresh reading. Recovery
+only reads status. A confirmed reading restores normal polling. Setup keeps
+Home Assistant's usual schedule. Commands use a fresh reading for verification. A
 retry reads again before sending and only repeats a confirmed mismatch.
 A newer request for the same setting supersedes pending retries. The overall
 action deadline is 150 seconds.
+
+### Troubleshooting
+
+To capture transient failures, enable debug logging on the Innova integration
+page in Home Assistant before reproducing the issue. When a retry succeeds,
+the coordinator reports the attempt number at debug level. Disable debug
+logging to download the log. Review it for private information before sharing.
+The integration keeps no separate log or persistent retry counters.
 
 ### Development tests
 

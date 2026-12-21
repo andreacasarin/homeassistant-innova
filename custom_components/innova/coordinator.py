@@ -65,7 +65,7 @@ class InnovaCoordinator(DataUpdateCoordinator[Status]):
         """Retry routine polls, then let Home Assistant schedule single probes."""
         previous = self.data
         delays = BACKOFF if previous is not None and self.last_update_success else ()
-        for delay in (0, *delays):
+        for attempt, delay in enumerate((0, *delays), start=1):
             if delay:
                 await _wait(self._stopped, delay + uniform(0, 1))
             async with self._io:
@@ -76,22 +76,42 @@ class InnovaCoordinator(DataUpdateCoordinator[Status]):
                 status = await self.api.read()
                 self._check_active()
                 if status is not None:
+                    if delay:
+                        self.logger.debug("Poll recovered on attempt %s", attempt)
                     self._recovery_delays = iter(RECOVERY_DELAYS)
                     return status
         if previous is None:
             raise UpdateFailed("Innova connection issue")
 
+        message = "Innova connection issue"
+        if delays:
+            message += f" after {len(delays) + 1} attempts"
+        raise UpdateFailed(message, retry_after=self._next_recovery_delay())
+
+    def _next_recovery_delay(self) -> int | None:
+        """Use the configured interval whenever it is shorter."""
         retry_after = next(self._recovery_delays, None)
         if (
             retry_after
             and self.update_interval
             and retry_after >= self.update_interval.total_seconds()
         ):
-            retry_after = None
-        message = "Innova connection issue"
-        if delays:
-            message += f" after {len(delays) + 1} attempts"
-        raise UpdateFailed(message, retry_after=retry_after)
+            return None
+        return retry_after
+
+    def _command_outage(self, previous: Status) -> None:
+        """Start recovery only if no fresh reading or outage superseded the command."""
+        if self.data is not previous or not self.last_update_success:
+            return
+        # An active refresh owns its next delay. Only replace a scheduled poll.
+        delay = self._next_recovery_delay() if self._unsub_refresh else None
+        self.async_set_update_error(
+            UpdateFailed("Innova connection issue", retry_after=delay)
+        )
+        # Unlike a failed refresh, async_set_update_error does not reschedule.
+        if delay is not None and self._unsub_refresh:
+            self._retry_after = delay
+            self._schedule_refresh()
 
     async def async_command(self, key: str, command: Command) -> None:
         """Bound each action and supersede obsolete attempts for the same key."""
@@ -100,13 +120,14 @@ class InnovaCoordinator(DataUpdateCoordinator[Status]):
             self._pending[key].set()
         cancelled = self._pending[key] = asyncio.Event()
         previous = self.data
+        started = False
 
         def obsolete() -> bool:
             return cancelled.is_set() or self.hass.is_stopping
 
         try:
             async with asyncio.timeout(COMMAND_TIMEOUT):
-                for delay in (0, *BACKOFF):
+                for attempt, delay in enumerate((0, *BACKOFF), start=1):
                     if delay:
                         await _wait(cancelled, delay + uniform(0, 1))
                     if obsolete():
@@ -114,6 +135,7 @@ class InnovaCoordinator(DataUpdateCoordinator[Status]):
                     async with self._io:
                         if obsolete():
                             return
+                        started = True
                         result = await self.api.attempt(
                             command, retry=bool(delay), cancelled=obsolete
                         )
@@ -123,16 +145,20 @@ class InnovaCoordinator(DataUpdateCoordinator[Status]):
                             self._recovery_delays = iter(RECOVERY_DELAYS)
                             self.async_set_updated_data(result.status)
                         if result.matches:
+                            if delay:
+                                self.logger.debug(
+                                    "Verified %s on attempt %s", key, attempt
+                                )
                             return
         except TimeoutError as err:
             if obsolete():
                 return
+            if started:
+                self._command_outage(previous)
             raise HomeAssistantError(f"Timed out verifying {key}") from err
         finally:
             if self._pending.get(key) is cancelled:
                 del self._pending[key]
 
-        # A rejected command alone does not mean the controller is offline.
-        if self.data is previous:
-            self.async_set_update_error(UpdateFailed("Innova connection issue"))
+        self._command_outage(previous)
         raise HomeAssistantError(f"Could not verify {key}")

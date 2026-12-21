@@ -1,2 +1,2 @@
-homeassistant==2026.10.2
-https://github.com/andreacasarin/innova-controls/archive/refs/heads/reliable-local-control.zip#innova-controls==2.2.4+verified.1
+homeassistant==2026.12.2
+https://github.com/andreacasarin/innova-controls/archive/refs/heads/reliable-local-control.zip#innova-controls==2.3.0+verified.1
